@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>LOOI Brain</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="app">
+    <!-- Main Face Canvas -->
+    <canvas id="faceCanvas" class="face-canvas" aria-label="LOOI animated face"></canvas>
+
+    <!-- Hidden video for front camera capture -->
+    <video id="camVideo" playsinline muted autoplay class="hidden-media"></video>
+
+    <!-- Top Status Strip -->
+    <header class="top-bar">
+      <button id="btnConnect" class="pill pill-btn" type="button">
+        <span id="bleDot" class="dot dot-off"></span>
+        <span id="bleLabel">Connect LOOI</span>
+      </button>
+
+      <div id="pillBattery" class="pill pill-muted">
+        <span class="batt-icon"><b id="battFill"></b></span>
+        <span id="battLabel">--%</span>
+      </div>
+
+      <div id="pillCliff" class="pill pill-safe">
+        <span id="cliffDot" class="dot dot-green"></span>
+        <span id="cliffLabel">Cliff-Safe</span>
+      </div>
+
+      <div class="spacer"></div>
+
+      <button id="btnLight" class="pill pill-btn pill-light" type="button" title="Toggle LOOI headlight">
+        <span id="lightDot" class="bulb"></span>
+        <span id="lightLabel">Light · off</span>
+      </button>
+
+      <button id="btnBrainStatus" class="pill pill-btn pill-muted" type="button" title="Brain status / Setup">
+        <span id="brainDot" class="dot dot-off"></span>
+        <span id="brainLabel">Brain</span>
+      </button>
+
+      <button id="btnSetup" class="icon-btn" type="button" aria-label="Open Setup" title="Setup">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      </button>
+    </header>
+
+    <!-- Discreet Subtitle Bar -->
+    <div id="subtitleBar" class="subtitle-bar hidden">
+      <span id="subtitleRole" class="sub-role">LOOI</span>
+      <span id="subtitleText" class="sub-text"></span>
+    </div>
+
+    <!-- Fallback Text Input Drawer -->
+    <form id="textForm" class="text-drawer hidden" autocomplete="off">
+      <input id="textInput" type="text" placeholder="Type a message to LOOI..." enterkeyhint="send" />
+      <button type="submit" class="send-btn">Send</button>
+    </form>
+
+    <!-- Bottom Control Bar -->
+    <footer class="bottom-bar">
+      <div class="seg" role="group" aria-label="Interaction mode">
+        <button id="modeRespond" class="seg-btn active" type="button">Respond-Only</button>
+        <button id="modeProactive" class="seg-btn" type="button">Proactive</button>
+      </div>
+
+      <button id="btnTalk" class="pill pill-btn pill-talk" type="button">
+        <span id="micDot" class="dot dot-off"></span>
+        <span id="micLabel">Tap to Talk</span>
+      </button>
+
+      <button id="btnCam" class="pill pill-btn" type="button" title="Enable or toggle camera">
+        <span id="camDot" class="dot dot-off"></span>
+        <span id="camLabel">Camera</span>
+      </button>
+
+      <button id="btnTextToggle" class="pill pill-btn" type="button" title="Type message">
+        <span>Type</span>
+      </button>
+
+      <div class="spacer"></div>
+
+      <button id="btnStop" class="stop-btn" type="button">■ Sleep / Stop</button>
+    </footer>
+  </div>
+
+  <!-- Setup Modal -->
+  <div id="setupModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="setupTitle">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="setupTitle">LOOI Brain Setup</h2>
+        <button id="btnCloseSetup" class="icon-btn" type="button" aria-label="Close">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- Brain Connection -->
+        <form class="setup-section" onsubmit="return false">
+          <h3>Grok Bot Brain</h3>
+          <p class="hint">Stored only in this browser's localStorage. Never sent anywhere except your Webhook/Relay URL.</p>
+
+          <label class="field">
+            <span>Webhook / Relay URL</span>
+            <input id="inpWebhookUrl" type="url" spellcheck="false" placeholder="https://api2.cursor.sh/automations/webhook/..." />
+          </label>
+
+          <label class="field">
+            <span>Webhook Secret (Bearer token)</span>
+            <input id="inpSecret" type="password" spellcheck="false" placeholder="Paste your webhook secret here" />
+          </label>
+
+          <div class="row-between">
+            <div class="mini-stat">
+              <span class="mini-label">Reply Topic (ntfy.sh)</span>
+              <code id="txtReplyTopic" class="code-inline"></code>
+            </div>
+            <button id="btnRegenTopic" class="btn-secondary" type="button">New Topic</button>
+          </div>
+
+          <div class="row-actions">
+            <button id="btnSaveBrain" class="btn-primary" type="button">Save &amp; Connect Brain</button>
+            <button id="btnPingBrain" class="btn-secondary" type="button">Test Ping</button>
+          </div>
+          <div id="brainTestResult" class="status-note"></div>
+        </form>
+
+        <!-- Behavior & Voice -->
+        <section class="setup-section">
+          <h3>Behavior &amp; Voice</h3>
+
+          <label class="field">
+            <span>Proactive Cooldown: <strong id="lblCooldown">60s</strong></span>
+            <input id="inpCooldown" type="range" min="20" max="300" step="10" value="60" />
+          </label>
+
+          <label class="toggle-row">
+            <input id="chkAutoListen" type="checkbox" />
+            <span>Auto-listen after LOOI finishes speaking</span>
+          </label>
+
+          <label class="toggle-row">
+            <input id="chkSubtitles" type="checkbox" checked />
+            <span>Show discreet subtitle bar</span>
+          </label>
+
+          <label class="toggle-row">
+            <input id="chkTouchBrain" type="checkbox" checked />
+            <span>Notify Grok Bot when LOOI is petted / touched</span>
+          </label>
+
+          <label class="toggle-row">
+            <input id="chkIdleMoves" type="checkbox" checked />
+            <span>Subtle alive head glances while idle (cliff-safe only)</span>
+          </label>
+        </section>
+
+        <!-- Test Body (works without webhook key) -->
+        <section class="setup-section">
+          <h3>Test Body &amp; Voice (Works Offline)</h3>
+          <p class="hint">Try LOOI's motors, light, face, and voice right away—even before pasting a webhook key.</p>
+          <div class="test-grid">
+            <button class="btn-test" data-test="head" type="button">Test Head</button>
+            <button class="btn-test" data-test="wiggle" type="button">Test Wiggle</button>
+            <button class="btn-test" data-test="light" type="button">Test Light</button>
+            <button class="btn-test" data-test="voice" type="button">Test Voice</button>
+            <button class="btn-test" data-test="spin" type="button">Happy Spin</button>
+            <button class="btn-test" data-test="edge" type="button">Preview Edge Alert</button>
+          </div>
+        </section>
+
+        <!-- Debug / BLE Log -->
+        <section class="setup-section">
+          <div class="row-between">
+            <h3>BLE &amp; Brain Log</h3>
+            <button id="btnClearLog" class="btn-secondary" type="button">Clear</button>
+          </div>
+          <pre id="debugLog" class="debug-log"></pre>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
