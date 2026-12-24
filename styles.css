@@ -373,3 +373,9 @@ body.face-only.fs-controls .face-controls {
   transition: opacity .3s ease, transform .3s ease, visibility 0s;
 }
 .face-controls:active { transform: scale(.95); }
+
+/* Live mic level glow when recording audio fallback */
+.pill-talk.listening {
+  box-shadow: 0 0 calc(8px + var(--mic-level, 0) * 22px) rgba(46, 229, 157, calc(0.35 + var(--mic-level, 0) * 0.55));
+  transition: box-shadow 80ms linear;
+}

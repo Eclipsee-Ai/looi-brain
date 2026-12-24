@@ -232,12 +232,38 @@ sensors.addEventListener("motion", (e) => {
   });
 });
 
-sensors.addEventListener("listen_start", () => {
+sensors.addEventListener("listen_start", (e) => {
+  const recMode = e.detail?.mode === "recorder";
   $("btnTalk").classList.add("listening");
   $("micDot").className = "dot dot-green";
-  $("micLabel").textContent = "Listening...";
+  $("micLabel").textContent = recMode ? "Recording… (tap to send)" : "Listening...";
   face.setEmotion("listening");
   ble.setLight(120);
+});
+
+sensors.addEventListener("mic_level", (e) => {
+  const lvl = Number(e.detail?.level || 0);
+  $("btnTalk").style.setProperty("--mic-level", String(lvl));
+});
+
+sensors.addEventListener("listen_audio", (e) => {
+  $("btnTalk").classList.remove("listening");
+  $("btnTalk").style.setProperty("--mic-level", "0");
+  $("micDot").className = "dot dot-off";
+  $("micLabel").textContent = "Tap to Talk";
+  const { audioBase64, audioMime, durationMs } = e.detail || {};
+  if (audioBase64) {
+    const secs = Math.max(0.1, Math.round((durationMs || 0) / 100) / 10);
+    showSubtitle("YOU", `[Voice clip ${secs}s — sending...]`, 8000);
+    wakeBrain({
+      trigger: "voice_audio",
+      userText: "[Voice clip attached]",
+      audioBase64,
+      audioMime,
+    });
+  } else if (!busyThinking) {
+    face.setEmotion("neutral");
+  }
 });
 
 sensors.addEventListener("listen_interim", (e) => {
@@ -309,11 +335,16 @@ brain.addEventListener("reply", async (e) => {
 
   if (r.say) {
     showSubtitle("LOOI", r.say, 12000);
+  }
+  if (r.audio_base64) {
+    const played = await sensors.playAudioBase64(r.audio_base64, r.audio_mime);
+    if (!played && r.say) await sensors.speak(r.say);
+  } else if (r.say) {
     await sensors.speak(r.say);
   }
 });
 
-async function wakeBrain({ trigger, userText }) {
+async function wakeBrain({ trigger, userText, audioBase64 = null, audioMime = null }) {
   if (sleeping) return;
   if (!brain.isConfigured()) {
     face.setEmotion("curious", 2500);
@@ -334,6 +365,8 @@ async function wakeBrain({ trigger, userText }) {
       trigger,
       userText,
       imageBase64: snap,
+      audioBase64,
+      audioMime,
       sensors: buildSensorSnapshot(),
       mode: settings.mode,
       movementMode: settings.movementMode,
@@ -543,6 +576,7 @@ function openSetup() {
   $("inpSpin").value = String(settings.spinMs || 2100);
   $("lblSpin").textContent = `${settings.spinMs || 2100}ms`;
   $("brainTestResult").textContent = "";
+  sensors.logCapabilities();
   $("setupModal").classList.remove("hidden");
 }
 
@@ -670,11 +704,16 @@ document.querySelectorAll("[data-test]").forEach((btn) => {
       case "light":
         await ble.pulseLight(255, 650, 45);
         break;
-      case "voice":
+      case "voice": {
         face.setEmotion("excited", 3500);
+        sensors.logCapabilities();
+        const chimeOk = sensors.chime();
+        log(`Test Voice: WebAudio chime=${chimeOk ? "played" : "unavailable"}`);
         showSubtitle("LOOI", "Hey! My voice, face, and sensors are online!", 4500);
+        await new Promise((r) => setTimeout(r, 280));
         await sensors.speak("Hey! My voice, face, and sensors are online!");
         break;
+      }
       case "spin":
         face.setEmotion("excited", 3200);
         await ble.performMove("spin_happy", { manual: true, spinMs: settings.spinMs });
@@ -1030,3 +1069,6 @@ updateLightUI(0);
 updateBrainPill();
 brain.connectSSE();
 log("LOOI Brain ready. Tap Connect LOOI in Bluefy or open Setup -> Test Body.");
+
+// Log browser audio/mic capabilities on boot
+sensors.logCapabilities();

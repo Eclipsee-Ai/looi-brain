@@ -2,10 +2,13 @@
  * Grok Bot Brain Client
  * - Stores Webhook/Relay URL, Bearer Secret, and 40-char ntfy.sh reply_topic ONLY in localStorage.
  * - Subscribes to https://ntfy.sh/<reply_topic>/sse with auto-reconnect & request_id dedupe.
- * - Sends structured JSON payloads with last 6 turns of history + optional camera snapshot.
+ * - Sends structured JSON payloads with last 6 turns of history + optional camera snapshot or voice clip.
  */
 
 export const DEFAULT_WEBHOOK_URL =
+  "https://looi-brain-relay.eclipsee-looi.workers.dev";
+
+const LEGACY_DIRECT_WEBHOOK_URL =
   "https://api2.cursor.sh/automations/webhook/a87d5d9e-2825-5dee-81a4-5c84b663eef1";
 
 const STORAGE_KEYS = {
@@ -37,13 +40,11 @@ function makeRequestId() {
 function extractJsonReply(rawText) {
   if (!rawText) return null;
   let text = String(rawText).trim();
-  // Strip optional markdown code fences
   const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fence) text = fence[1].trim();
   try {
     return JSON.parse(text);
   } catch {
-    // Try finding first {...} block
     const start = text.indexOf("{");
     const end = text.lastIndexOf("}");
     if (start >= 0 && end > start) {
@@ -59,7 +60,20 @@ export class GrokBrainClient extends EventTarget {
   constructor(logger = () => {}) {
     super();
     this.log = logger;
-    this.webhookUrl = localStorage.getItem(STORAGE_KEYS.webhookUrl) || DEFAULT_WEBHOOK_URL;
+
+    let savedUrl = (localStorage.getItem(STORAGE_KEYS.webhookUrl) || "").trim();
+    if (!savedUrl || savedUrl === LEGACY_DIRECT_WEBHOOK_URL || savedUrl.includes("api2.cursor.sh/automations/webhook/a87d5d9e-2825-5dee-81a4-5c84b663eef1")) {
+      const wasLegacy = Boolean(savedUrl && savedUrl !== DEFAULT_WEBHOOK_URL);
+      savedUrl = DEFAULT_WEBHOOK_URL;
+      try {
+        localStorage.setItem(STORAGE_KEYS.webhookUrl, savedUrl);
+      } catch {}
+      if (wasLegacy) {
+        this.log("Brain: auto-migrated webhook URL to Cloudflare relay (saved secret preserved)");
+      }
+    }
+
+    this.webhookUrl = savedUrl;
     this.secret = localStorage.getItem(STORAGE_KEYS.secret) || "";
     this.replyTopic = localStorage.getItem(STORAGE_KEYS.replyTopic) || "";
     if (!this.replyTopic || this.replyTopic.length < 24) {
@@ -202,11 +216,20 @@ export class GrokBrainClient extends EventTarget {
     if (reply.say && !reply.stay_quiet) {
       this.pushHistory("looi", reply.say);
     }
-    this.log(`Brain reply (${reqId}): quiet=${!!reply.stay_quiet} face=${reply.face || "-"} move=${reply.move || "-"}`);
+    this.log(`Brain reply (${reqId}): quiet=${!!reply.stay_quiet} face=${reply.face || "-"} move=${reply.move || "-"} audio=${reply.audio_base64 ? "yes" : "no"}`);
     this._emit("reply", reply);
   }
 
-  async sendTurn({ trigger, userText = "", imageBase64 = null, sensors = {}, mode = "respond", movementMode = "stay" }) {
+  async sendTurn({
+    trigger,
+    userText = "",
+    imageBase64 = null,
+    audioBase64 = null,
+    audioMime = null,
+    sensors = {},
+    mode = "respond",
+    movementMode = "stay",
+  }) {
     if (!this.isConfigured()) {
       throw new Error("Brain not configured yet. Open Setup (gear icon) and paste your Webhook Secret.");
     }
@@ -222,11 +245,15 @@ export class GrokBrainClient extends EventTarget {
       trigger,
       user_text: userText,
       image_base64: imageBase64 || null,
+      audio_base64: audioBase64 || null,
+      audio_mime: audioMime || null,
       sensors,
       recent_history: this.history.slice(-6),
     };
 
-    this.log(`Brain POST (${request_id}): trigger=${trigger} text="${userText.slice(0, 40)}" img=${imageBase64 ? Math.round(imageBase64.length / 1024) + "KB" : "none"}`);
+    const imgInfo = imageBase64 ? Math.round(imageBase64.length / 1024) + "KB" : "none";
+    const audInfo = audioBase64 ? Math.round(audioBase64.length / 1024) + "KB" : "none";
+    this.log(`Brain POST (${request_id}): trigger=${trigger} text="${userText.slice(0, 40)}" img=${imgInfo} aud=${audInfo}`);
 
     let resp;
     try {
@@ -240,7 +267,7 @@ export class GrokBrainClient extends EventTarget {
       });
     } catch (err) {
       const hint = this.webhookUrl.includes("api2.cursor.sh")
-        ? "Browser blocked direct POST (CORS). Deploy cloudflare-worker/worker.js and paste your Worker URL in Setup."
+        ? "Browser blocked direct POST (CORS). Switch Webhook URL to the Cloudflare relay in Setup."
         : `Network error: ${err.message}`;
       this.log(`Brain POST failed: ${hint}`);
       throw new Error(hint);
