@@ -62,7 +62,7 @@ export class GrokBrainClient extends EventTarget {
     this.log = logger;
 
     let savedUrl = (localStorage.getItem(STORAGE_KEYS.webhookUrl) || "").trim();
-    if (!savedUrl || savedUrl === LEGACY_DIRECT_WEBHOOK_URL || savedUrl.includes("api2.cursor.sh/automations/webhook/a87d5d9e-2825-5dee-81a4-5c84b663eef1")) {
+    if (!savedUrl || savedUrl === LEGACY_DIRECT_WEBHOOK_URL || savedUrl.includes("api2.cursor.sh")) {
       const wasLegacy = Boolean(savedUrl && savedUrl !== DEFAULT_WEBHOOK_URL);
       savedUrl = DEFAULT_WEBHOOK_URL;
       try {

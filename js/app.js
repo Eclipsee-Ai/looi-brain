@@ -4,10 +4,10 @@
  * Proactive mode, local safety/touch reflexes, and Setup UI.
  */
 
-import { LooiBLE } from "./ble.js";
-import { LooiFace } from "./face.js";
-import { PhoneSensors } from "./sensors.js";
-import { GrokBrainClient, DEFAULT_WEBHOOK_URL } from "./brain.js";
+import { LooiBLE } from "./ble.js?v=1.4";
+import { LooiFace } from "./face.js?v=1.4";
+import { PhoneSensors } from "./sensors.js?v=1.4";
+import { GrokBrainClient, DEFAULT_WEBHOOK_URL } from "./brain.js?v=1.4";
 
 const $ = (id) => document.getElementById(id);
 
@@ -303,7 +303,7 @@ sensors.addEventListener("speech_unsupported", () => {
 sensors.addEventListener("speak_start", () => face.setSpeaking(true));
 sensors.addEventListener("speak_end", () => {
   face.setSpeaking(false);
-  if (settings.autoListen && !sleeping && !busyThinking && sensors.speechSupported) {
+  if (settings.autoListen && !sleeping && !busyThinking && (sensors.speechSupported || sensors.canRecordAudio())) {
     setTimeout(() => {
       if (!sleeping && !busyThinking && !sensors.speaking) sensors.startListening();
     }, 550);
@@ -965,7 +965,7 @@ function setHandsFree(on, announce = true) {
     if (!ok) {
       settings.handsFree = false;
       saveSettings();
-      showSubtitle("MIC", "Hands-free listening isn't available in this browser — use Tap to Talk or Type.", 5000);
+      showSubtitle("MIC", sensors.srBlocked || sensors.isIOS ? "Bluefy blocks continuous wake-word; use Tap to Talk to record your voice!" : "Hands-free listening isn't available in this browser — use Tap to Talk or Type.", 6000);
     } else if (announce) {
       showSubtitle("LOOI", `Hands-free on. Say "${wakeWordList()[0]}" to talk to me.`, 4000);
     }
@@ -1037,7 +1037,7 @@ sensors.addEventListener("hf_blocked", () => {
   settings.handsFree = false;
   saveSettings();
   updateHandsFreeUI();
-  showSubtitle("MIC", "Microphone permission blocked — use Tap to Talk or Type.", 5000);
+  showSubtitle("MIC", "Bluefy blocks continuous wake-word; use Tap to Talk to record your voice!", 6000);
 });
 
 // If wake-only timed out, relax the face

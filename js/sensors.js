@@ -32,6 +32,14 @@ export class PhoneSensors extends EventTarget {
     this.speechSupported = !!SR;
     this.SpeechRecognitionCtor = SR || null;
     this.speechFailed = false;
+    const ua = navigator.userAgent || "";
+    this.isIOS =
+      /iP(hone|ad|od)/.test(ua) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1) ||
+      /Bluefy/i.test(ua);
+    // iOS third-party WKWebView browsers (Bluefy) expose webkitSpeechRecognition but
+    // always fail with service-not-allowed. Go straight to getUserMedia recording there.
+    this.srBlocked = this.isIOS;
     this.recognition = null;
     this.listening = false;
 
@@ -94,7 +102,7 @@ export class PhoneSensors extends EventTarget {
     const c = this.getCapabilities();
     const yn = (b) => (b ? "yes" : "no");
     this.log(
-      `Audio/Mic check: SpeechRecognition=${yn(c.speechRecognition)} | getUserMedia=${yn(c.getUserMedia)} | MediaRecorder=${yn(c.mediaRecorder)} | speechSynthesis=${yn(c.speechSynthesis)} (voices=${c.voices}) | AudioContext=${yn(c.audioContext)}`
+      `Audio/Mic check: SpeechRecognition=${yn(c.speechRecognition)} | getUserMedia=${yn(c.getUserMedia)} | MediaRecorder=${yn(c.mediaRecorder)} | speechSynthesis=${yn(c.speechSynthesis)} (voices=${c.voices}) | AudioContext=${yn(c.audioContext)} | iOS=${yn(this.isIOS)} | TapToTalk=${this.speechSupported && !this.srBlocked ? "speech" : "recorder"}`
     );
     return c;
   }
@@ -307,7 +315,7 @@ export class PhoneSensors extends EventTarget {
     this.stopSpeaking();
     this._pauseHandsFree();
 
-    if (this.speechSupported && !this.speechFailed) {
+    if (this.speechSupported && !this.speechFailed && !this.srBlocked) {
       return this._startSpeechRecognition();
     }
     if (this.canRecordAudio()) {
@@ -360,6 +368,8 @@ export class PhoneSensors extends EventTarget {
         if (shouldFallback) {
           fellBack = true;
           this.speechFailed = true;
+          this.srBlocked = true;
+          if (this.handsFree) this.stopHandsFree();
           this.log(`Mic: SpeechRecognition failed (${errCode}); switching to MediaRecorder fallback...`);
           this.startAudioRecording();
           return;
@@ -382,6 +392,7 @@ export class PhoneSensors extends EventTarget {
       this.log(`Mic (SpeechRecognition) start threw: ${err.message}`);
       this.listening = false;
       this.speechFailed = true;
+      this.srBlocked = true;
       if (this.canRecordAudio()) {
         this.log("Mic: falling back to MediaRecorder...");
         this.startAudioRecording();
@@ -595,7 +606,7 @@ export class PhoneSensors extends EventTarget {
 
   // ---------------- Hands-free wake-word listening ----------------
   startHandsFree() {
-    if (!this.speechSupported || this.speechFailed) {
+    if (!this.speechSupported || this.speechFailed || this.srBlocked) {
       this.log("Hands-free: SpeechRecognition unavailable in this browser; use Tap to Talk.");
       this._emit("speech_unsupported");
       return false;
@@ -698,6 +709,8 @@ export class PhoneSensors extends EventTarget {
       const e = event.error;
       if (e === "not-allowed" || e === "service-not-allowed") {
         this.handsFree = false;
+        this.srBlocked = true;
+        this.speechFailed = true;
         this.log(`Hands-free mic blocked: ${e}`);
         this._emit("hf_blocked", { error: e });
         return;
