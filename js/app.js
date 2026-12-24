@@ -4,10 +4,10 @@
  * Proactive mode, local safety/touch reflexes, and Setup UI.
  */
 
-import { LooiBLE } from "./ble.js?v=1.4";
-import { LooiFace } from "./face.js?v=1.4";
-import { PhoneSensors } from "./sensors.js?v=1.4";
-import { GrokBrainClient, DEFAULT_WEBHOOK_URL } from "./brain.js?v=1.4";
+import { LooiBLE } from "./ble.js?v=1.5";
+import { LooiFace } from "./face.js?v=1.5";
+import { PhoneSensors } from "./sensors.js?v=1.5";
+import { GrokBrainClient, DEFAULT_WEBHOOK_URL } from "./brain.js?v=1.5";
 
 const $ = (id) => document.getElementById(id);
 
@@ -336,10 +336,16 @@ brain.addEventListener("reply", async (e) => {
   if (r.say) {
     showSubtitle("LOOI", r.say, 12000);
   }
-  if (r.audio_base64) {
-    const played = await sensors.playAudioBase64(r.audio_base64, r.audio_mime);
-    if (!played && r.say) await sensors.speak(r.say);
-  } else if (r.say) {
+  // v1.5: natural neural voice clip (URL) first, then embedded base64 clip, then built-in voice
+  let played = false;
+  if (r.audio_url) {
+    played = await sensors.playAudioUrl(r.audio_url);
+    if (!played) log("Audio: audio_url did not play, falling back");
+  }
+  if (!played && r.audio_base64) {
+    played = await sensors.playAudioBase64(r.audio_base64, r.audio_mime);
+  }
+  if (!played && r.say) {
     await sensors.speak(r.say);
   }
 });

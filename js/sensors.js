@@ -60,6 +60,9 @@ export class PhoneSensors extends EventTarget {
     this.ttsUnlocked = false;
     this.speaking = false;
     this.currentAudioEl = null;
+    this.voiceAudioEl = null; // single reusable <audio> element, unlocked on first tap (v1.5)
+    this.voiceAudioUnlocked = false;
+    this.activeSource = null;
     this.preferredVoice = null;
     this._loadVoices();
     if (window.speechSynthesis && "onvoiceschanged" in window.speechSynthesis) {
@@ -146,6 +149,14 @@ export class PhoneSensors extends EventTarget {
         this.audioCtxUnlocked = true;
       } catch {}
     }
+
+    // 1b. Keep AudioContext running: resume it on every tap (iOS can re-suspend it)
+    if (ctx && ctx.state !== "running") {
+      try { ctx.resume().catch(() => {}); } catch {}
+    }
+
+    // 1c. Unlock one reusable <audio> element by playing a tiny silent clip inside the tap
+    this._unlockVoiceAudioEl();
 
     // 2. Warm up SpeechSynthesis without calling cancel() right before speak()
     if (window.speechSynthesis) {
@@ -766,6 +777,177 @@ export class PhoneSensors extends EventTarget {
     }
   }
 
+  /** Tiny silent WAV (data URL) used only to unlock the <audio> element on iOS. */
+  static get SILENT_WAV() {
+    return "data:audio/wav;base64,UklGRtYBAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgATElTVBoAAABJTkZPSVNGVA0AAABMYXZmNjEuNy4xMDMAAGRhdGGQAQAAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgA==";
+  }
+
+  _ensureVoiceAudioEl() {
+    if (!this.voiceAudioEl) {
+      const el = new Audio();
+      el.playsInline = true;
+      el.setAttribute("playsinline", "");
+      el.setAttribute("webkit-playsinline", "");
+      el.preload = "auto";
+      this.voiceAudioEl = el;
+    }
+    return this.voiceAudioEl;
+  }
+
+  _unlockVoiceAudioEl() {
+    const el = this._ensureVoiceAudioEl();
+    if (this.voiceAudioUnlocked) return;
+    try {
+      el.src = PhoneSensors.SILENT_WAV;
+      const p = el.play();
+      if (p && typeof p.then === "function") {
+        p.then(() => {
+          this.voiceAudioUnlocked = true;
+        }).catch(() => {});
+      } else {
+        this.voiceAudioUnlocked = true;
+      }
+    } catch {}
+  }
+
+  _beginSpeaking() {
+    this.speaking = true;
+    this._emit("speak_start", { text: "" });
+  }
+
+  _endSpeaking() {
+    this.activeSource = null;
+    this.speaking = false;
+    this._emit("speak_end");
+    this._resumeHandsFree(600);
+  }
+
+  /** Play a decoded AudioBuffer through the (unlocked) AudioContext. Resolves when done. */
+  _playBuffer(ctx, audioBuf) {
+    return new Promise((resolve, reject) => {
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuf;
+      src.connect(ctx.destination);
+      this.activeSource = src;
+      let started = false;
+      src.onended = () => {
+        this._endSpeaking();
+        resolve();
+      };
+      try {
+        this._beginSpeaking();
+        started = true;
+        src.start(0);
+      } catch (err) {
+        if (started) this._endSpeaking();
+        reject(err);
+      }
+      // Safety: if onended never fires, release after the clip length + 2s
+      setTimeout(() => {
+        if (this.activeSource === src) {
+          try { src.stop(); } catch {}
+          this._endSpeaking();
+          resolve();
+        }
+      }, Math.ceil(audioBuf.duration * 1000) + 2000);
+    });
+  }
+
+  /** Play a URL through the unlocked reusable <audio> element. Resolves true if it played to the end. */
+  _playViaAudioEl(url) {
+    return new Promise((resolve) => {
+      const el = this._ensureVoiceAudioEl();
+      let settled = false;
+      let started = false;
+      const finish = (ok, why) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        el.onplay = el.onended = el.onerror = null;
+        this.currentAudioEl = null;
+        if (started || this.speaking) this._endSpeaking();
+        if (!ok) this.log(`<audio> element playback failed (${why || "unknown"})`);
+        resolve(ok);
+      };
+      let timer = setTimeout(() => finish(started, "timeout"), 60000);
+      el.onplay = () => {
+        // Ignore the silent unlock clip; only the real voice URL counts as speaking
+        if (el.src !== url && !el.src.startsWith(url)) return;
+        if (!started) {
+          started = true;
+          this._beginSpeaking();
+        }
+      };
+      el.onended = () => finish(true);
+      el.onerror = () => finish(false, "media error");
+      try {
+        el.pause();
+      } catch {}
+      el.src = url;
+      this.currentAudioEl = el;
+      try {
+        const p = el.play();
+        if (p && typeof p.catch === "function") {
+          p.catch((err) => finish(false, err.name || err.message));
+        }
+      } catch (err) {
+        finish(false, err.message);
+      }
+    });
+  }
+
+  /**
+   * v1.5: Play a natural-voice MP3 from a URL (e.g. an ntfy.sh attachment).
+   * Preferred path: fetch -> decodeAudioData -> BufferSource (works on iOS once the
+   * AudioContext was unlocked by a tap). Fallback: the unlocked reusable <audio> element.
+   * Returns true if the clip played.
+   */
+  async playAudioUrl(url) {
+    const src = String(url || "").trim();
+    if (!/^https?:\/\//i.test(src)) return false;
+    this.stopListening();
+    this._pauseHandsFree();
+
+    // 1. Web Audio path (fetch needs CORS; ntfy.sh attachments send Access-Control-Allow-Origin: *)
+    try {
+      const ctx = this._ensureAudioContext();
+      if (!ctx) throw new Error("AudioContext unavailable");
+      if (ctx.state !== "running") {
+        try { await ctx.resume(); } catch {}
+      }
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const fetchTimer = ctrl ? setTimeout(() => ctrl.abort(), 12000) : null;
+      let resp;
+      try {
+        resp = await fetch(src, { mode: "cors", cache: "no-store", signal: ctrl ? ctrl.signal : undefined });
+      } finally {
+        if (fetchTimer) clearTimeout(fetchTimer);
+      }
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const bytes = await resp.arrayBuffer();
+      const audioBuf = await new Promise((resolve, reject) => {
+        // callback form for older iOS Safari
+        const r = ctx.decodeAudioData(bytes, resolve, reject);
+        if (r && typeof r.then === "function") r.then(resolve, reject);
+      });
+      if (ctx.state !== "running") {
+        try { await ctx.resume(); } catch {}
+        if (ctx.state !== "running") throw new Error(`AudioContext is ${ctx.state}`);
+      }
+      await this._playBuffer(ctx, audioBuf);
+      this.log(`Audio: played voice clip from URL (AudioContext, ${audioBuf.duration.toFixed(1)}s)`);
+      return true;
+    } catch (err) {
+      this.log(`Audio: URL via AudioContext failed (${err.message}); trying <audio> element...`);
+    }
+
+    // 2. Fallback: unlocked reusable <audio> element
+    const ok = await this._playViaAudioEl(src);
+    if (ok) this.log("Audio: played voice clip from URL (<audio> element)");
+    else this._resumeHandsFree(600);
+    return ok;
+  }
+
   /** Play base64 audio clip (data URL or raw base64) via HTML5 Audio with AudioContext fallback. */
   async playAudioBase64(audioBase64, mime = "audio/mpeg") {
     const raw = String(audioBase64 || "").trim();
@@ -936,6 +1118,14 @@ export class PhoneSensors extends EventTarget {
   }
 
   stopSpeaking() {
+    if (this.activeSource) {
+      const src = this.activeSource;
+      this.activeSource = null;
+      try { src.stop(); } catch {}  // stop() fires onended, which resolves the playback promise
+    }
+    if (this.voiceAudioEl && this.voiceAudioEl !== this.currentAudioEl) {
+      try { this.voiceAudioEl.pause(); } catch {}
+    }
     if (this.currentAudioEl) {
       try {
         this.currentAudioEl.pause();
