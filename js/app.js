@@ -19,6 +19,10 @@ const defaultSettings = {
   subtitles: true,
   touchBrain: true,
   idleMoves: true,
+  movementMode: "stay", // stay | explore | follow
+  wakeWords: "hey grok, hey looi",
+  handsFree: false,
+  spinMs: 2100,
 };
 
 function loadSettings() {
@@ -61,6 +65,10 @@ let busyThinking = false;
 let lastProactiveAt = 0;
 let lastTouchAt = 0;
 let lightCycleIndex = 0; // 0=off, 1=soft, 2=bright
+let lastTrackAt = 0;
+let lastTrackSeenAt = 0;
+let lastExploreAt = Date.now();
+let trackingActive = false;
 
 // Subtitle helper
 let subtitleHideTimer = null;
@@ -117,6 +125,7 @@ function updateLightUI(level) {
 
 function buildSensorSnapshot() {
   return {
+    movement_mode: settings.movementMode,
     ble_connected: ble.connected,
     battery_percent: ble.sensors.batteryPercent,
     external_power: ble.sensors.externalPower,
@@ -283,6 +292,8 @@ brain.addEventListener("reply", async (e) => {
   const r = e.detail;
   if (sleeping) return;
 
+  if (r.movement_mode) setMovementMode(String(r.movement_mode).toLowerCase().trim(), "brain");
+
   if (r.stay_quiet) {
     log("Brain chose to stay quiet");
     face.setEmotion("neutral");
@@ -294,7 +305,7 @@ brain.addEventListener("reply", async (e) => {
   else face.setEmotion("happy", 5000);
 
   if (r.light) ble.setLight(r.light);
-  if (r.move) ble.performMove(r.move);
+  if (r.move) ble.performMove(r.move, { spinMs: settings.spinMs });
 
   if (r.say) {
     showSubtitle("LOOI", r.say, 12000);
@@ -325,6 +336,7 @@ async function wakeBrain({ trigger, userText }) {
       imageBase64: snap,
       sensors: buildSensorSnapshot(),
       mode: settings.mode,
+      movementMode: settings.movementMode,
     });
     // Fallback timeout if no SSE reply arrives within 35s
     setTimeout(() => {
@@ -356,7 +368,33 @@ setInterval(() => {
     const targetDeg = 46 + Math.round(Math.random() * 24);
     ble.setHeadDegrees(targetDeg, 4, 45);
   }
+
+  // Stay / Follow: occasionally turn in place a little so it feels alive but stays put
+  if (
+    ble.connected &&
+    ble.sensors.cliff.safe &&
+    ble.sensors.docked &&
+    settings.movementMode === "stay" &&
+    !ble.busyMove &&
+    Date.now() - lastTrackAt > 15000 &&
+    Math.random() < 0.25
+  ) {
+    ble.performMove(Math.random() < 0.5 ? "turn_left" : "turn_right");
+  }
 }, 9000);
+
+// Explore: periodic safe mini-wander
+setInterval(() => {
+  if (sleeping || busyThinking || sensors.listening || sensors.speaking) return;
+  if (settings.movementMode !== "explore") return;
+  if (!ble.connected || !ble.sensors.cliff.safe || !ble.sensors.docked || ble.busyMove) return;
+  if (Date.now() - lastExploreAt < 25000) return;
+  lastExploreAt = Date.now();
+  const pick = ["wander_short", "turn_left", "turn_right", "wander_short", "look_up"][Math.floor(Math.random() * 5)];
+  face.setEmotion("curious", 3000);
+  log(`Explore: ${pick}`);
+  ble.performMove(pick);
+}, 5000);
 
 // -------- UI Bindings --------
 function firstInteractionUnlock() {
@@ -369,6 +407,9 @@ $("faceCanvas").addEventListener("pointerdown", (e) => {
   if (sleeping) {
     wakeFromSleep();
     return;
+  }
+  if (faceOnly) {
+    peekControls();
   }
   const rect = $("faceCanvas").getBoundingClientRect();
   const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -474,6 +515,7 @@ $("btnStop").addEventListener("click", async () => {
   }
   sleeping = true;
   busyThinking = false;
+  ble.stopTrackingDrive();
   sensors.stopListening();
   sensors.stopSpeaking();
   await ble.emergencyStop();
@@ -495,6 +537,9 @@ function openSetup() {
   $("chkSubtitles").checked = settings.subtitles;
   $("chkTouchBrain").checked = settings.touchBrain;
   $("chkIdleMoves").checked = settings.idleMoves;
+  $("inpWakeWords").value = settings.wakeWords || defaultSettings.wakeWords;
+  $("inpSpin").value = String(settings.spinMs || 2100);
+  $("lblSpin").textContent = `${settings.spinMs || 2100}ms`;
   $("brainTestResult").textContent = "";
   $("setupModal").classList.remove("hidden");
 }
@@ -541,6 +586,7 @@ $("btnPingBrain").addEventListener("click", async () => {
       imageBase64: null,
       sensors: buildSensorSnapshot(),
       mode: settings.mode,
+      movementMode: settings.movementMode,
     });
     note.className = "status-note ok";
     note.textContent = "Ping accepted (HTTP 200)! Waiting for LOOI to reply over ntfy SSE...";
@@ -574,6 +620,17 @@ $("chkIdleMoves").addEventListener("change", (e) => {
   saveSettings();
 });
 
+$("inpWakeWords").addEventListener("change", (e) => {
+  settings.wakeWords = e.target.value.trim() || defaultSettings.wakeWords;
+  saveSettings();
+  updateHandsFreeUI();
+});
+$("inpSpin").addEventListener("input", (e) => {
+  settings.spinMs = Number(e.target.value);
+  $("lblSpin").textContent = `${settings.spinMs}ms`;
+  saveSettings();
+});
+
 $("btnClearLog").addEventListener("click", () => {
   logLines.length = 0;
   $("debugLog").textContent = "";
@@ -586,14 +643,27 @@ document.querySelectorAll("[data-test]").forEach((btn) => {
     const action = btn.getAttribute("data-test");
     if (sleeping) wakeFromSleep();
     log(`Test Body -> ${action}`);
+    const manual = { manual: true, spinMs: settings.spinMs };
     switch (action) {
       case "head":
         face.setEmotion("curious", 2500);
-        await ble.performMove("nod");
+        await ble.performMove("nod", manual);
         break;
       case "wiggle":
         face.setEmotion("happy", 2500);
-        await ble.performMove("wiggle");
+        await ble.performMove("wiggle", manual);
+        break;
+      case "left":
+        await ble.performMove("turn_left", manual);
+        break;
+      case "right":
+        await ble.performMove("turn_right", manual);
+        break;
+      case "forward":
+        await ble.performMove("lean_in", manual);
+        break;
+      case "back":
+        await ble.performMove("back_up", manual);
         break;
       case "light":
         await ble.pulseLight(255, 650, 45);
@@ -604,8 +674,8 @@ document.querySelectorAll("[data-test]").forEach((btn) => {
         await sensors.speak("Hey! My voice, face, and sensors are online!");
         break;
       case "spin":
-        face.setEmotion("excited", 2600);
-        await ble.performMove("spin_happy");
+        face.setEmotion("excited", 3200);
+        await ble.performMove("spin_happy", { manual: true, spinMs: settings.spinMs });
         break;
       case "edge":
         face.setEmotion("edge_alert", 2600);
@@ -627,8 +697,323 @@ window.addEventListener("pagehide", () => {
   if (ble.connected) ble.emergencyStop();
 });
 
+
+// ================= Movement Mode: Stay / Explore / Follow =================
+const MOVE_MODES = ["stay", "explore", "follow"];
+
+function updateMovementUI() {
+  $("mvStay").classList.toggle("active", settings.movementMode === "stay");
+  $("mvExplore").classList.toggle("active", settings.movementMode === "explore");
+  $("mvFollow").classList.toggle("active", settings.movementMode === "follow");
+  $("mvFollow").classList.toggle("mv-follow", settings.movementMode === "follow");
+}
+
+async function setMovementMode(mode, source = "tap") {
+  if (!MOVE_MODES.includes(mode)) return;
+  const changed = settings.movementMode !== mode;
+  settings.movementMode = mode;
+  saveSettings();
+  ble.setMovementMode(mode);
+  ble.stopTrackingDrive();
+  updateMovementUI();
+  if (changed) log(`Movement mode: ${mode} (${source})`);
+  if ((mode === "follow" || mode === "stay") && !sensors.cameraActive) {
+    // Camera lets LOOI see where you are so it can turn to face you
+    await sensors.startCamera();
+  }
+  if (changed && source === "tap") {
+    const msg = {
+      stay: "Stay mode: I'll turn to face you, but stay in my spot.",
+      explore: "Explore mode: I'll wander around safely.",
+      follow: "Follow mode: I'll turn and roll toward you.",
+    }[mode];
+    showSubtitle("LOOI", msg, 3000);
+    face.setEmotion(mode === "stay" ? "neutral" : "curious", 1800);
+  }
+}
+
+$("mvStay").addEventListener("click", () => { firstInteractionUnlock(); setMovementMode("stay"); });
+$("mvExplore").addEventListener("click", () => { firstInteractionUnlock(); setMovementMode("explore"); });
+$("mvFollow").addEventListener("click", () => { firstInteractionUnlock(); setMovementMode("follow"); });
+
+// Camera tracking: turn toward where motion is seen; Follow may also roll forward gently.
+function stopTracking() {
+  if (trackingActive) {
+    trackingActive = false;
+    ble.stopTrackingDrive();
+  }
+}
+
+sensors.addEventListener("track", (e) => {
+  if (sleeping) return;
+  const mode = settings.movementMode;
+  if (mode !== "stay" && mode !== "follow") return;
+  if (!ble.connected || busyThinking || ble.busyMove || ble.cliffReflexActive) return;
+  if (!ble.sensors.cliff.safe || !ble.sensors.docked) { stopTracking(); return; }
+  const now = Date.now();
+  // Don't chase the room while LOOI itself is turning from a choreography
+  lastTrackSeenAt = now;
+  const x = e.detail.gazeX; // -1 left .. +1 right (mirrored to user's view)
+  let turn = 0;
+  let speed = 0;
+  if (Math.abs(x) > 0.22) {
+    // gazeX > 0 means motion on the right side of the screen -> turn right (negative turn byte)
+    turn = -Math.sign(x) * Math.round(42 + Math.min(1, Math.abs(x)) * 22);
+    lastTrackAt = now;
+  } else if (mode === "follow" && !e.detail.near && e.detail.score < 0.3) {
+    // Centered but small/far: creep forward gently (Follow only, cliff-clear)
+    speed = 32;
+    lastTrackAt = now;
+  }
+  if (turn !== 0 || speed !== 0) {
+    trackingActive = true;
+    ble.setTrackingDrive(speed, turn);
+  } else {
+    stopTracking();
+  }
+});
+
+sensors.addEventListener("track_lost", () => stopTracking());
+
+// Safety net: stop tracking wheels shortly after motion stops
+setInterval(() => {
+  if (trackingActive && Date.now() - lastTrackSeenAt > 700) stopTracking();
+}, 250);
+
+ble.addEventListener("cliff_reflex", () => { trackingActive = false; });
+ble.addEventListener("dock", (e) => { if (!e.detail.docked) trackingActive = false; });
+
+// ================= Full Screen + Face-Only Mode =================
+let faceOnly = false;
+let peekTimer = null;
+
+function nativeFsElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+
+async function enterNativeFullscreen() {
+  const el = document.documentElement;
+  try {
+    if (nativeFsElement()) return;
+    if (typeof el.requestFullscreen === "function") {
+      await el.requestFullscreen({ navigationUI: "hide" });
+    } else if (typeof el.webkitRequestFullscreen === "function") {
+      el.webkitRequestFullscreen();
+    }
+  } catch {
+    // iPhone browsers often don't allow page fullscreen; Face-Only mode still hides the app's own bars
+  }
+}
+
+async function exitNativeFullscreen() {
+  try {
+    if (!nativeFsElement()) return;
+    if (typeof document.exitFullscreen === "function") await document.exitFullscreen();
+    else if (typeof document.webkitExitFullscreen === "function") document.webkitExitFullscreen();
+  } catch {}
+}
+
+function setFaceOnly(on) {
+  faceOnly = on;
+  document.body.classList.toggle("face-only", on);
+  document.body.classList.remove("fs-peek");
+  $("btnExitFs").classList.add("hidden");
+  if (peekTimer) { clearTimeout(peekTimer); peekTimer = null; }
+  window.scrollTo(0, 0);
+  log(on ? "Face-Only / Full Screen ON" : "Face-Only / Full Screen OFF");
+}
+
+function peekControls() {
+  if (!faceOnly) return;
+  document.body.classList.add("fs-peek");
+  $("btnExitFs").classList.remove("hidden");
+  if (peekTimer) clearTimeout(peekTimer);
+  peekTimer = setTimeout(() => {
+    document.body.classList.remove("fs-peek");
+    $("btnExitFs").classList.add("hidden");
+    peekTimer = null;
+  }, 4000);
+}
+
+$("btnFullscreen").addEventListener("click", async () => {
+  firstInteractionUnlock();
+  setFaceOnly(true);
+  await enterNativeFullscreen();
+});
+
+$("btnExitFs").addEventListener("click", async (e) => {
+  e.stopPropagation();
+  setFaceOnly(false);
+  await exitNativeFullscreen();
+});
+
+// If the user leaves native fullscreen (e.g. gesture), also leave Face-Only mode
+["fullscreenchange", "webkitfullscreenchange"].forEach((ev) => {
+  document.addEventListener(ev, () => {
+    if (!nativeFsElement() && faceOnly && wasNativeFs) setFaceOnly(false);
+    wasNativeFs = !!nativeFsElement();
+  });
+});
+let wasNativeFs = false;
+
+// ================= Hands-Free "Hey Grok" wake word =================
+let awaitingCommandUntil = 0;
+
+function wakeWordList() {
+  const raw = settings.wakeWords || defaultSettings.wakeWords;
+  const list = raw.split(",").map((w) => normalizeSpeech(w)).filter(Boolean);
+  return list.length ? list : ["hey grok", "hey looi"];
+}
+
+function normalizeSpeech(t) {
+  return String(t || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9' ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// Common mis-hearings of the wake words on iOS dictation
+const WAKE_ALIASES = {
+  "hey grok": ["hey grok", "hey grock", "hey croc", "hey grog", "a grok", "hey brock", "hey g rock"],
+  "hey looi": ["hey looi", "hey louie", "hey louis", "hey lui", "hey looey", "hey loo i", "hey loui"],
+};
+
+function findWake(text) {
+  const t = normalizeSpeech(text);
+  for (const w of wakeWordList()) {
+    const variants = WAKE_ALIASES[w] || [w];
+    for (const v of variants) {
+      const idx = t.indexOf(v);
+      if (idx >= 0 && idx <= 12) {
+        const rest = t.slice(idx + v.length).replace(/^[,.!? ]+/, "").trim();
+        return { wake: w, rest };
+      }
+    }
+  }
+  return null;
+}
+
+function updateHandsFreeUI(armed = false) {
+  const btn = $("btnHandsFree");
+  const on = !!settings.handsFree && sensors.handsFree;
+  btn.classList.toggle("on", on && !armed);
+  btn.classList.toggle("armed", on && armed);
+  btn.setAttribute("aria-pressed", on ? "true" : "false");
+  const first = wakeWordList()[0] || "hey grok";
+  const name = first.replace(/\b\w/g, (c) => c.toUpperCase());
+  $("hfDot").className = on ? "dot dot-green" : "dot dot-off";
+  $("hfLabel").textContent = on ? (armed ? "Listening…" : `${name}: on`) : `${name}: off`;
+}
+
+function setHandsFree(on, announce = true) {
+  settings.handsFree = !!on;
+  saveSettings();
+  if (on) {
+    const ok = sensors.startHandsFree();
+    if (!ok) {
+      settings.handsFree = false;
+      saveSettings();
+      showSubtitle("MIC", "Hands-free listening isn't available in this browser — use Tap to Talk or Type.", 5000);
+    } else if (announce) {
+      showSubtitle("LOOI", `Hands-free on. Say "${wakeWordList()[0]}" to talk to me.`, 4000);
+    }
+  } else {
+    sensors.stopHandsFree();
+  }
+  updateHandsFreeUI();
+}
+
+$("btnHandsFree").addEventListener("click", () => {
+  firstInteractionUnlock();
+  sensors.chime();
+  setHandsFree(!sensors.handsFree);
+});
+
+async function perkUpForCommand() {
+  awaitingCommandUntil = Date.now() + 9000;
+  face.setEmotion("listening");
+  ble.pulseLight(230, 260, 90);
+  sensors.chime();
+  if (ble.connected) ble.setHeadDegrees(70, 4, 35);
+  updateHandsFreeUI(true);
+  showSubtitle("LOOI", "Yes? I'm listening…", 8000);
+}
+
+async function handleHandsFreePhrase(raw) {
+  if (sleeping) return;
+  const text = String(raw || "").trim();
+  if (!text) return;
+  const hit = findWake(text);
+  const armed = Date.now() < awaitingCommandUntil;
+
+  if (hit) {
+    if (hit.rest && hit.rest.length > 1) {
+      awaitingCommandUntil = 0;
+      updateHandsFreeUI();
+      showSubtitle("YOU", hit.rest, 8000);
+      log(`Wake word heard -> "${hit.rest}"`);
+      wakeBrain({ trigger: "voice", userText: hit.rest });
+    } else {
+      await perkUpForCommand();
+    }
+    return;
+  }
+
+  if (armed) {
+    awaitingCommandUntil = 0;
+    updateHandsFreeUI();
+    showSubtitle("YOU", text, 8000);
+    wakeBrain({ trigger: "voice", userText: text });
+    return;
+  }
+  // Room chatter without the wake word: ignore
+  log(`Hands-free ignored (no wake word): "${text.slice(0, 40)}"`);
+}
+
+sensors.addEventListener("hf_phrase", (e) => { handleHandsFreePhrase(e.detail.text); });
+
+sensors.addEventListener("hf_heard", (e) => {
+  if (sleeping) return;
+  const hit = findWake(e.detail.text);
+  if (hit || Date.now() < awaitingCommandUntil) {
+    if (face.emotion !== "listening") face.setEmotion("listening");
+    if (hit && hit.rest) showSubtitle("YOU", hit.rest, 0);
+  }
+});
+
+sensors.addEventListener("hf_blocked", () => {
+  settings.handsFree = false;
+  saveSettings();
+  updateHandsFreeUI();
+  showSubtitle("MIC", "Microphone permission blocked — use Tap to Talk or Type.", 5000);
+});
+
+// If wake-only timed out, relax the face
+setInterval(() => {
+  if (awaitingCommandUntil && Date.now() > awaitingCommandUntil) {
+    awaitingCommandUntil = 0;
+    updateHandsFreeUI();
+    if (!busyThinking && !sensors.speaking) face.setEmotion("neutral");
+  }
+}, 1000);
+
+// ================= Brain readiness helpers =================
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    brain.ensureConnected();
+    sensors.requestWakeLock();
+    if (settings.handsFree && !sensors.handsFree) sensors.startHandsFree();
+  }
+});
+
 // Init
 updateModeUI();
+if (!MOVE_MODES.includes(settings.movementMode)) settings.movementMode = "stay";
+ble.setMovementMode(settings.movementMode);
+updateMovementUI();
+if (!settings.spinMs) settings.spinMs = 2100;
+updateHandsFreeUI();
 updateLightUI(0);
 updateBrainPill();
 brain.connectSSE();

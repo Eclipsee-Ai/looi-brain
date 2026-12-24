@@ -161,6 +161,10 @@ export class GrokBrainClient extends EventTarget {
     this.sseConnected = false;
   }
 
+  ensureConnected() {
+    if (!this.es && !this.reconnectTimer) this.connectSSE();
+  }
+
   _scheduleReconnect() {
     if (this.reconnectTimer) return;
     this.disconnectSSE();
@@ -202,7 +206,7 @@ export class GrokBrainClient extends EventTarget {
     this._emit("reply", reply);
   }
 
-  async sendTurn({ trigger, userText = "", imageBase64 = null, sensors = {}, mode = "respond" }) {
+  async sendTurn({ trigger, userText = "", imageBase64 = null, sensors = {}, mode = "respond", movementMode = "stay" }) {
     if (!this.isConfigured()) {
       throw new Error("Brain not configured yet. Open Setup (gear icon) and paste your Webhook Secret.");
     }
@@ -214,6 +218,7 @@ export class GrokBrainClient extends EventTarget {
       reply_topic: this.replyTopic,
       request_id,
       mode,
+      movement_mode: movementMode,
       trigger,
       user_text: userText,
       image_base64: imageBase64 || null,

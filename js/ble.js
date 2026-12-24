@@ -76,6 +76,10 @@ export class LooiBLE extends EventTarget {
     this.moveToken = 0;
     this.isSleeping = false;
     this.cliffReflexActive = false;
+    this.heartbeatRunning = false;
+    this.movementMode = "stay"; // stay | explore | follow
+    this.busyMove = false;
+    this.driveWriteMode = null; // 'noresp' | 'resp' | 'legacy' | 'legacyresp'
 
     this.sensors = {
       batteryPercent: null,
@@ -97,6 +101,37 @@ export class LooiBLE extends EventTarget {
 
   _emit(name, detail = {}) {
     this.dispatchEvent(new CustomEvent(name, { detail }));
+  }
+
+  async _writeDrive(char, bytes) {
+    if (!char) return;
+    const m = this.driveWriteMode;
+    if (m === "noresp") return char.writeValueWithoutResponse(bytes);
+    if (m === "resp") return char.writeValueWithResponse(bytes);
+    if (m === "legacy") return char.writeValue(bytes);
+    if (m === "legacyresp") return char.writeValue(bytes);
+    if (typeof char.writeValueWithoutResponse === "function") {
+      try {
+        await char.writeValueWithoutResponse(bytes);
+        this.driveWriteMode = "noresp";
+        this.log("BLE: wheel writes use writeValueWithoutResponse");
+        return;
+      } catch (err) {
+        if (typeof char.writeValueWithResponse === "function") {
+          await char.writeValueWithResponse(bytes);
+          this.driveWriteMode = "resp";
+          this.log("BLE: wheel writes fell back to writeValueWithResponse");
+          return;
+        }
+        if (typeof char.writeValue === "function") {
+          await char.writeValue(bytes);
+          this.driveWriteMode = "legacy";
+          return;
+        }
+        throw err;
+      }
+    }
+    return this._writeNoResponse(char, bytes);
   }
 
   async _writeNoResponse(char, bytes) {
@@ -197,7 +232,7 @@ export class LooiBLE extends EventTarget {
     this.driveSpeed = 0;
     this.driveTurn = 0;
 
-    await this._writeNoResponse(this.chars.drive, makeDriveBytes(0, 0));
+    await this._writeDrive(this.chars.drive, makeDriveBytes(0, 0));
     this._startHeartbeat();
     await this.readBattery().catch(() => {});
     this._startBatteryPolling();
@@ -275,24 +310,53 @@ export class LooiBLE extends EventTarget {
 
   _startHeartbeat() {
     this._stopHeartbeat();
-    this.heartbeatTimer = setInterval(async () => {
-      if (!this.connected || this.heartbeatPaused || this.writeInFlight || !this.chars.drive) return;
-      this.writeInFlight = true;
-      try {
-        const s = this.isSleeping ? 0 : this.driveSpeed;
-        const t = this.isSleeping ? 0 : this.driveTurn;
-        await this._writeNoResponse(this.chars.drive, makeDriveBytes(s, t));
-      } catch (err) {
-        // Ignore transient GATT busy errors on Bluefy
-      } finally {
-        this.writeInFlight = false;
+    this.heartbeatRunning = true;
+    const tick = async () => {
+      if (!this.heartbeatRunning) return;
+      const t0 = Date.now();
+      if (this.connected && !this.heartbeatPaused && !this.writeInFlight && this.chars.drive) {
+        this.writeInFlight = true;
+        try {
+          const stop = this.isSleeping;
+          const sp = stop ? 0 : this.driveSpeed;
+          const tn = stop ? 0 : this.driveTurn;
+          await this._writeDrive(this.chars.drive, makeDriveBytes(sp, tn));
+          this.lastSentDrive = [sp, tn];
+        } catch (err) {
+          // Ignore transient GATT busy errors on Bluefy
+        } finally {
+          this.writeInFlight = false;
+        }
       }
-    }, HEARTBEAT_MS);
+      if (!this.heartbeatRunning) return;
+      const took = Date.now() - t0;
+      // Keep ~35 ms cadence, but never schedule faster than the last write took
+      // (slow Bluefy writes simply lower the rate instead of piling up).
+      const wait = Math.max(6, HEARTBEAT_MS - took, Math.min(took, 40));
+      this.heartbeatTimer = setTimeout(tick, wait);
+    };
+    this.heartbeatTimer = setTimeout(tick, 0);
+  }
+
+  // Push the current wheel command right away (used for instant stops).
+  async _flushDrive() {
+    if (!this.connected || !this.chars.drive) return;
+    for (let i = 0; i < 6 && this.writeInFlight; i++) await sleep(8);
+    if (this.writeInFlight) return;
+    this.writeInFlight = true;
+    try {
+      const stop = this.isSleeping;
+      await this._writeDrive(this.chars.drive, makeDriveBytes(stop ? 0 : this.driveSpeed, stop ? 0 : this.driveTurn));
+    } catch {}
+    finally {
+      this.writeInFlight = false;
+    }
   }
 
   _stopHeartbeat() {
+    this.heartbeatRunning = false;
     if (this.heartbeatTimer) {
-      clearInterval(this.heartbeatTimer);
+      clearTimeout(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
   }
@@ -382,20 +446,60 @@ export class LooiBLE extends EventTarget {
     }
   }
 
-  setDrive(speed, turn) {
-    if (this.isSleeping || (!this.sensors.cliff.safe && speed > 0)) {
+  setMovementMode(mode) {
+    if (!["stay", "explore", "follow"].includes(mode)) return;
+    this.movementMode = mode;
+    if (mode === "stay" && this.driveSpeed !== 0) {
+      this.cancelMoves();
+    }
+    this.log(`BLE: movement mode -> ${mode}`);
+  }
+
+  /**
+   * Central wheel command gate.
+   * opts.manual  = Setup Test Body buttons (allowed in any mode)
+   * opts.reflex  = safety reflex (always allowed)
+   * opts.direct  = app-level tracking (follow / stay-turn), already mode-aware
+   * Stay mode: forward/backward rolling (speed != 0) is blocked; turning in place is allowed.
+   */
+  setDrive(speed, turn, opts = {}) {
+    let sp = Math.round(speed);
+    let tn = Math.round(turn);
+    const privileged = opts.manual || opts.reflex;
+    if (this.isSleeping || !this.sensors.docked) {
+      sp = 0; tn = 0;
+    }
+    if (!privileged && this.movementMode === "stay" && sp !== 0) {
+      sp = 0;
+      if (!opts.keepTurn) tn = 0;
+    }
+    if (!this.sensors.cliff.safe && sp > 0) {
+      sp = 0;
+    }
+    this.driveSpeed = Math.max(-110, Math.min(110, sp));
+    this.driveTurn = Math.max(-110, Math.min(110, tn));
+  }
+
+  /** App-level tracking drive (Follow mode / Stay-mode in-place turning). */
+  setTrackingDrive(speed, turn) {
+    if (this.busyMove || this.cliffReflexActive) return;
+    if (this.movementMode === "stay") speed = 0;
+    this.setDrive(speed, turn, { direct: true, keepTurn: true });
+  }
+
+  stopTrackingDrive() {
+    if (this.busyMove || this.cliffReflexActive) return;
+    if (this.driveSpeed !== 0 || this.driveTurn !== 0) {
       this.driveSpeed = 0;
       this.driveTurn = 0;
-      return;
     }
-    this.driveSpeed = Math.max(-90, Math.min(90, Math.round(speed)));
-    this.driveTurn = Math.max(-90, Math.min(90, Math.round(turn)));
   }
 
   cancelMoves() {
     this.moveToken++;
     this.driveSpeed = 0;
     this.driveTurn = 0;
+    this.busyMove = false;
   }
 
   async emergencyStop() {
@@ -417,15 +521,19 @@ export class LooiBLE extends EventTarget {
     this.isSleeping = false;
   }
 
-  async _driveFor(speed, turn, ms, token) {
+  async _driveFor(speed, turn, ms, token, opts = {}) {
     if (token !== this.moveToken || this.isSleeping) return false;
-    this.setDrive(speed, turn);
-    const step = 40;
-    let elapsed = 0;
-    while (elapsed < ms) {
-      await sleep(step);
-      elapsed += step;
+    if (!this.sensors.cliff.safe && speed !== 0) return false;
+    this.setDrive(speed, turn, opts);
+    const started = Date.now();
+    while (Date.now() - started < ms) {
+      await sleep(25);
       if (token !== this.moveToken || this.isSleeping) {
+        this.driveSpeed = 0;
+        this.driveTurn = 0;
+        return false;
+      }
+      if (!this.sensors.cliff.safe && this.driveSpeed !== 0) {
         this.driveSpeed = 0;
         this.driveTurn = 0;
         return false;
@@ -436,77 +544,115 @@ export class LooiBLE extends EventTarget {
     return true;
   }
 
+  async _pause(ms, token) {
+    const started = Date.now();
+    while (Date.now() - started < ms) {
+      await sleep(25);
+      if (token !== this.moveToken || this.isSleeping) return false;
+    }
+    return true;
+  }
+
   /**
    * Safe named movement choreography. AI can only request named moves,
    * never arbitrary BLE bytes.
    */
-  async performMove(name) {
+  async performMove(name, opts = {}) {
     if (!name || name === "none" || this.isSleeping) return;
-    if (!this.sensors.cliff.safe && !name.startsWith("look_") && name !== "nod") {
+    name = String(name).toLowerCase().trim().replace(/[\s-]+/g, "_");
+    const manual = !!opts.manual;
+    const headOnly = name.startsWith("look_") || name === "nod";
+    const rolls = ["lean_in", "back_up", "wander_short"].includes(name);
+    if (!this.sensors.cliff.safe && !headOnly) {
       this.log(`BLE: blocked move "${name}" because cliff sensor is active`);
       return;
     }
-    const token = ++this.moveToken;
-    this.log(`BLE: move -> ${name}`);
-
-    switch (name) {
-      case "look_up":
-        await this.setHeadDegrees(80, 6, 40);
-        break;
-      case "look_down":
-        await this.setHeadDegrees(32, 6, 40);
-        break;
-      case "look_center":
-        await this.setHeadDegrees(55, 5, 40);
-        break;
-      case "nod":
-        await this.setHeadDegrees(36, 4, 35);
-        if (token !== this.moveToken) return;
-        await this.setHeadDegrees(70, 5, 35);
-        if (token !== this.moveToken) return;
-        await this.setHeadDegrees(40, 4, 35);
-        if (token !== this.moveToken) return;
-        await this.setHeadDegrees(58, 4, 35);
-        break;
-      case "wiggle":
-        if (!(await this._driveFor(0, 48, 220, token))) return;
-        if (!(await this._driveFor(0, -48, 240, token))) return;
-        if (!(await this._driveFor(0, 44, 200, token))) return;
-        await this._driveFor(0, -40, 180, token);
-        break;
-      case "spin_happy":
-        await this.setHeadDegrees(74, 4, 35);
-        if (!(await this._driveFor(0, 62, 680, token))) return;
-        await this._driveFor(0, -62, 680, token);
-        await this.setHeadDegrees(58, 4, 35);
-        break;
-      case "lean_in":
-        await this.setHeadDegrees(68, 4, 35);
-        await this._driveFor(34, 0, 320, token);
-        break;
-      case "back_up":
-        await this._driveFor(-36, 0, 380, token);
-        break;
-      case "turn_left":
-        await this._driveFor(0, 46, 380, token);
-        break;
-      case "turn_right":
-        await this._driveFor(0, -46, 380, token);
-        break;
-      case "wander_short":
-        if (!(await this._driveFor(28, 18, 520, token))) return;
-        await sleep(160);
-        if (token !== this.moveToken) return;
-        await this.setHeadDegrees(68, 4, 35);
-        await this._driveFor(0, -38, 360, token);
-        await this.setHeadDegrees(55, 4, 35);
-        break;
-      default:
-        this.log(`BLE: unknown move "${name}" ignored`);
+    if (!manual && this.movementMode === "stay" && rolls) {
+      this.log(`BLE: Stay mode -> "${name}" replaced by in-place nod`);
+      name = "nod";
     }
-    if (token === this.moveToken) {
-      this.driveSpeed = 0;
-      this.driveTurn = 0;
+    const d = { manual };
+    const token = ++this.moveToken;
+    this.busyMove = true;
+    this.log(`BLE: move -> ${name}${manual ? " (manual test)" : ""}`);
+
+    try {
+      switch (name) {
+        case "look_up":
+          await this.setHeadDegrees(82, 6, 40);
+          break;
+        case "look_down":
+          await this.setHeadDegrees(30, 6, 40);
+          break;
+        case "look_center":
+          await this.setHeadDegrees(55, 5, 40);
+          break;
+        case "nod":
+          // Distinct down-up-down-up cycle
+          for (const deg of [30, 80, 30, 80, 55]) {
+            if (token !== this.moveToken) return;
+            await this.setHeadDegrees(deg, 4, 32);
+            if (!(await this._pause(90, token))) return;
+          }
+          break;
+        case "wiggle":
+          // Quick snappy left-right-left-right bursts
+          for (const dir of [88, -88, 88, -88, 85, -85]) {
+            if (!(await this._driveFor(0, dir, 180, token, d))) return;
+            if (!(await this._pause(45, token))) return;
+          }
+          break;
+        case "spin_happy": {
+          // Real full 360 spin: one sustained turn, then happy head tilt + light pulse
+          await this.setHeadDegrees(78, 4, 35);
+          const spinMs = Math.max(1200, Math.min(3500, Number(opts.spinMs) || 2100));
+          const ok = await this._driveFor(0, 95, spinMs, token, d);
+          await this._pause(120, token);
+          if (ok) {
+            this.pulseLight(255, 260, 60);
+            await this.setHeadDegrees(40, 4, 30);
+            await this.setHeadDegrees(80, 4, 30);
+            await this.setHeadDegrees(58, 4, 30);
+          }
+          break;
+        }
+        case "lean_in":
+          await this.setHeadDegrees(74, 4, 35);
+          await this._driveFor(65, 0, 450, token, d);
+          break;
+        case "back_up":
+          await this.setHeadDegrees(40, 4, 35);
+          if (!(await this._driveFor(-65, 0, 450, token, d))) return;
+          await this.setHeadDegrees(55, 4, 35);
+          break;
+        case "turn_left":
+          await this._driveFor(0, 80, 560, token, d);
+          break;
+        case "turn_right":
+          await this._driveFor(0, -80, 560, token, d);
+          break;
+        case "wander_short":
+          // turn a bit, roll forward gently, pause and look around
+          if (!(await this._driveFor(0, 70, 380, token, d))) return;
+          if (!(await this._pause(150, token))) return;
+          if (!(await this._driveFor(50, 0, 700, token, d))) return;
+          if (!(await this._pause(200, token))) return;
+          await this.setHeadDegrees(76, 5, 40);
+          if (!(await this._driveFor(0, -60, 420, token, d))) return;
+          await this.setHeadDegrees(42, 5, 40);
+          if (!(await this._pause(350, token))) return;
+          await this.setHeadDegrees(60, 4, 40);
+          if (!(await this._driveFor(0, 55, 300, token, d))) return;
+          break;
+        default:
+          this.log(`BLE: unknown move "${name}" ignored`);
+      }
+    } finally {
+      if (token === this.moveToken) {
+        this.driveSpeed = 0;
+        this.driveTurn = 0;
+        this.busyMove = false;
+      }
     }
   }
 
@@ -535,6 +681,9 @@ export class LooiBLE extends EventTarget {
 
       if (!safe && prevSafe) {
         this._triggerCliffReflex({ fl, fr, rl, rr });
+      } else if (!safe && this.driveSpeed > 0) {
+        this.cancelMoves();
+        this._flushDrive();
       }
       return;
     }

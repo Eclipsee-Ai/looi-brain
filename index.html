@@ -6,6 +6,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22><rect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%23050a14%22/><rect x=%226%22 y=%228%22 width=%228%22 height=%2216%22 rx=%224%22 fill=%22%2336d2ff%22/><rect x=%2218%22 y=%228%22 width=%228%22 height=%2216%22 rx=%224%22 fill=%22%2336d2ff%22/></svg>" />
   <title>LOOI Brain</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -13,6 +14,14 @@
   <div id="app" class="app">
     <!-- Main Face Canvas -->
     <canvas id="faceCanvas" class="face-canvas" aria-label="LOOI animated face"></canvas>
+
+    <!-- Subtle exit control shown briefly when the face is tapped in Face-Only mode -->
+    <button id="btnExitFs" class="fs-exit hidden" type="button" aria-label="Show controls / exit full screen">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M8 3v3a2 2 0 0 1-2 2H3"></path><path d="M21 8h-3a2 2 0 0 1-2-2V3"></path><path d="M3 16h3a2 2 0 0 1 2 2v3"></path><path d="M16 21v-3a2 2 0 0 1 2-2h3"></path>
+      </svg>
+      <span>Exit</span>
+    </button>
 
     <!-- Hidden video for front camera capture -->
     <video id="camVideo" playsinline muted autoplay class="hidden-media"></video>
@@ -46,6 +55,13 @@
         <span id="brainLabel">Brain</span>
       </button>
 
+      <button id="btnFullscreen" class="pill pill-btn" type="button" aria-label="Full Screen" title="Full Screen">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8 3H5a2 2 0 0 0-2 2v3"></path><path d="M21 8V5a2 2 0 0 0-2-2h-3"></path><path d="M3 16v3a2 2 0 0 0 2 2h3"></path><path d="M16 21h3a2 2 0 0 0 2-2v-3"></path>
+        </svg>
+        <span>Full Screen</span>
+      </button>
+
       <button id="btnSetup" class="icon-btn" type="button" aria-label="Open Setup" title="Setup">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"></circle>
@@ -73,9 +89,20 @@
         <button id="modeProactive" class="seg-btn" type="button">Proactive</button>
       </div>
 
+      <div class="seg seg-move" role="group" aria-label="Movement mode">
+        <button id="mvStay" class="seg-btn active" type="button" title="Stay: turns in place to face you, never drives away">Stay</button>
+        <button id="mvExplore" class="seg-btn" type="button" title="Explore: wanders the desk safely">Explore</button>
+        <button id="mvFollow" class="seg-btn" type="button" title="Follow: turns and rolls toward you">Follow</button>
+      </div>
+
       <button id="btnTalk" class="pill pill-btn pill-talk" type="button">
         <span id="micDot" class="dot dot-off"></span>
         <span id="micLabel">Tap to Talk</span>
+      </button>
+
+      <button id="btnHandsFree" class="pill pill-btn pill-hf" type="button" title="Hands-free: listen for Hey Grok / Hey LOOI" aria-pressed="false">
+        <span id="hfDot" class="dot dot-off"></span>
+        <span id="hfLabel">Hey Grok: off</span>
       </button>
 
       <button id="btnCam" class="pill pill-btn" type="button" title="Enable or toggle camera">
@@ -141,6 +168,16 @@
             <input id="inpCooldown" type="range" min="20" max="300" step="10" value="60" />
           </label>
 
+          <label class="field">
+            <span>Hands-free wake words (comma separated)</span>
+            <input id="inpWakeWords" type="text" spellcheck="false" placeholder="hey grok, hey looi" />
+          </label>
+
+          <label class="field">
+            <span>Happy Spin length: <strong id="lblSpin">2100ms</strong> (tune until it turns exactly one full circle)</span>
+            <input id="inpSpin" type="range" min="1200" max="3500" step="50" value="2100" />
+          </label>
+
           <label class="toggle-row">
             <input id="chkAutoListen" type="checkbox" />
             <span>Auto-listen after LOOI finishes speaking</span>
@@ -172,6 +209,10 @@
             <button class="btn-test" data-test="light" type="button">Test Light</button>
             <button class="btn-test" data-test="voice" type="button">Test Voice</button>
             <button class="btn-test" data-test="spin" type="button">Happy Spin</button>
+            <button class="btn-test" data-test="left" type="button">Turn Left</button>
+            <button class="btn-test" data-test="right" type="button">Turn Right</button>
+            <button class="btn-test" data-test="forward" type="button">Lean In</button>
+            <button class="btn-test" data-test="back" type="button">Back Up</button>
             <button class="btn-test" data-test="edge" type="button">Preview Edge Alert</button>
           </div>
         </section>
