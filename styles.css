@@ -333,3 +333,43 @@ body.face-only.fs-peek .subtitle-bar {
   #btnCam #camLabel { display: none; }
   .bottom-bar .seg-btn { padding: 5px 7px; }
 }
+
+
+/* ---------- v1.2 Pure Face mode: zero UI, one subtle floating Controls button ---------- */
+body.face-only .top-bar,
+body.face-only .bottom-bar,
+body.face-only .subtitle-bar,
+body.face-only .text-drawer,
+body.face-only.fs-peek .top-bar,
+body.face-only.fs-peek .bottom-bar,
+body.face-only.fs-peek .subtitle-bar,
+body.face-only.fs-peek .text-drawer {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+.face-controls {
+  position: absolute;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: max(14px, env(safe-area-inset-bottom));
+  z-index: 20;
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 700; color: #dff4ff;
+  padding: 8px 13px; border-radius: 999px; cursor: pointer;
+  background: rgba(8, 20, 38, .55);
+  border: 1px solid rgba(80, 190, 255, .28);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(6px);
+  transition: opacity .3s ease, transform .3s ease, visibility 0s linear .3s;
+}
+body.face-only.fs-controls .face-controls {
+  opacity: .9;
+  visibility: visible;
+  pointer-events: auto;
+  transform: none;
+  transition: opacity .3s ease, transform .3s ease, visibility 0s;
+}
+.face-controls:active { transform: scale(.95); }

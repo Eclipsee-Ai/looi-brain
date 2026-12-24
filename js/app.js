@@ -404,12 +404,14 @@ function firstInteractionUnlock() {
 
 $("faceCanvas").addEventListener("pointerdown", (e) => {
   firstInteractionUnlock();
+  if (faceOnly) {
+    // Pure Face mode: a tap only fades in the single floating Controls button
+    showFaceControlsButton();
+    return;
+  }
   if (sleeping) {
     wakeFromSleep();
     return;
-  }
-  if (faceOnly) {
-    peekControls();
   }
   const rect = $("faceCanvas").getBoundingClientRect();
   const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -817,22 +819,30 @@ function setFaceOnly(on) {
   faceOnly = on;
   document.body.classList.toggle("face-only", on);
   document.body.classList.remove("fs-peek");
-  $("btnExitFs").classList.add("hidden");
+  hideFaceControlsButton();
   if (peekTimer) { clearTimeout(peekTimer); peekTimer = null; }
   window.scrollTo(0, 0);
   log(on ? "Face-Only / Full Screen ON" : "Face-Only / Full Screen OFF");
 }
 
-function peekControls() {
+function showFaceControlsButton() {
   if (!faceOnly) return;
-  document.body.classList.add("fs-peek");
-  $("btnExitFs").classList.remove("hidden");
+  document.body.classList.add("fs-controls");
+  const b = $("btnFaceControls");
+  b.setAttribute("aria-hidden", "false");
+  b.removeAttribute("tabindex");
   if (peekTimer) clearTimeout(peekTimer);
   peekTimer = setTimeout(() => {
-    document.body.classList.remove("fs-peek");
-    $("btnExitFs").classList.add("hidden");
+    hideFaceControlsButton();
     peekTimer = null;
   }, 4000);
+}
+
+function hideFaceControlsButton() {
+  document.body.classList.remove("fs-controls");
+  const b = $("btnFaceControls");
+  b.setAttribute("aria-hidden", "true");
+  b.setAttribute("tabindex", "-1");
 }
 
 $("btnFullscreen").addEventListener("click", async () => {
@@ -841,11 +851,13 @@ $("btnFullscreen").addEventListener("click", async () => {
   await enterNativeFullscreen();
 });
 
-$("btnExitFs").addEventListener("click", async (e) => {
+$("btnFaceControls").addEventListener("click", async (e) => {
   e.stopPropagation();
+  // Bring back the full UI (top bar + bottom bar + captions)
   setFaceOnly(false);
   await exitNativeFullscreen();
 });
+$("btnFaceControls").addEventListener("pointerdown", (e) => e.stopPropagation());
 
 // If the user leaves native fullscreen (e.g. gesture), also leave Face-Only mode
 ["fullscreenchange", "webkitfullscreenchange"].forEach((ev) => {
